@@ -6,7 +6,7 @@ import os
 import logging
 from pathlib import Path
 from pydantic import BaseModel, Field, ConfigDict
-from typing import List, Optional
+from typing import List, Optional, Dict
 import uuid
 from datetime import datetime, timezone
 import requests
@@ -14,6 +14,8 @@ import base64
 from io import BytesIO
 from PIL import Image
 from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
+import pandas as pd
+import json
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
