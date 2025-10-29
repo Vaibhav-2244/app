@@ -351,6 +351,204 @@ async def get_disease_detail(disease_id: str):
 async def root():
     return {"message": "Farm Assists API - Supporting farmers with AI-powered solutions"}
 
+# Crop Information and Recommendation endpoints
+@api_router.get("/crops/list")
+async def get_crops_list():
+    """Get list of all available crops"""
+    if crop_df is None:
+        raise HTTPException(status_code=500, detail="Crop data not available")
+    
+    crops = crop_df['label'].unique().tolist()
+    return {"crops": sorted(crops), "total": len(crops)}
+
+@api_router.get("/crops/info/{crop_name}")
+async def get_crop_info(crop_name: str):
+    """Get detailed growing conditions for a specific crop"""
+    if crop_df is None:
+        raise HTTPException(status_code=500, detail="Crop data not available")
+    
+    crop_name_lower = crop_name.lower()
+    crop_data = crop_df[crop_df['label'].str.lower() == crop_name_lower]
+    
+    if crop_data.empty:
+        raise HTTPException(status_code=404, detail=f"Crop '{crop_name}' not found")
+    
+    # Calculate average conditions for this crop
+    avg_conditions = {
+        "crop": crop_name,
+        "nitrogen_n": round(crop_data['N'].mean(), 2),
+        "phosphorus_p": round(crop_data['P'].mean(), 2),
+        "potassium_k": round(crop_data['K'].mean(), 2),
+        "temperature_celsius": round(crop_data['temperature'].mean(), 2),
+        "humidity_percent": round(crop_data['humidity'].mean(), 2),
+        "ph": round(crop_data['ph'].mean(), 2),
+        "rainfall_mm": round(crop_data['rainfall'].mean(), 2),
+        "ideal_ranges": {
+            "nitrogen": f"{crop_data['N'].min():.0f} - {crop_data['N'].max():.0f}",
+            "phosphorus": f"{crop_data['P'].min():.0f} - {crop_data['P'].max():.0f}",
+            "potassium": f"{crop_data['K'].min():.0f} - {crop_data['K'].max():.0f}",
+            "temperature": f"{crop_data['temperature'].min():.1f}°C - {crop_data['temperature'].max():.1f}°C",
+            "humidity": f"{crop_data['humidity'].min():.1f}% - {crop_data['humidity'].max():.1f}%",
+            "ph": f"{crop_data['ph'].min():.1f} - {crop_data['ph'].max():.1f}",
+            "rainfall": f"{crop_data['rainfall'].min():.1f}mm - {crop_data['rainfall'].max():.1f}mm"
+        }
+    }
+    
+    return avg_conditions
+
+@api_router.post("/crops/recommend")
+async def recommend_crops(conditions: CropRecommendRequest):
+    """Recommend suitable crops based on soil and environmental conditions"""
+    if crop_df is None:
+        raise HTTPException(status_code=500, detail="Crop data not available")
+    
+    # Score each crop based on how well it matches the conditions
+    crop_scores = {}
+    
+    for crop in crop_df['label'].unique():
+        crop_data = crop_df[crop_df['label'] == crop]
+        score = 0
+        factors = 0
+        
+        if conditions.nitrogen is not None:
+            n_diff = abs(crop_data['N'].mean() - conditions.nitrogen)
+            score += max(0, 100 - n_diff)
+            factors += 1
+        
+        if conditions.phosphorus is not None:
+            p_diff = abs(crop_data['P'].mean() - conditions.phosphorus)
+            score += max(0, 100 - p_diff)
+            factors += 1
+        
+        if conditions.potassium is not None:
+            k_diff = abs(crop_data['K'].mean() - conditions.potassium)
+            score += max(0, 100 - k_diff)
+            factors += 1
+        
+        if conditions.temperature is not None:
+            temp_diff = abs(crop_data['temperature'].mean() - conditions.temperature)
+            score += max(0, 100 - temp_diff * 5)
+            factors += 1
+        
+        if conditions.humidity is not None:
+            hum_diff = abs(crop_data['humidity'].mean() - conditions.humidity)
+            score += max(0, 100 - hum_diff * 2)
+            factors += 1
+        
+        if conditions.ph is not None:
+            ph_diff = abs(crop_data['ph'].mean() - conditions.ph)
+            score += max(0, 100 - ph_diff * 20)
+            factors += 1
+        
+        if conditions.rainfall is not None:
+            rain_diff = abs(crop_data['rainfall'].mean() - conditions.rainfall)
+            score += max(0, 100 - rain_diff / 5)
+            factors += 1
+        
+        if factors > 0:
+            crop_scores[crop] = score / factors
+    
+    # Sort crops by score
+    sorted_crops = sorted(crop_scores.items(), key=lambda x: x[1], reverse=True)[:10]
+    
+    recommendations = []
+    for crop, score in sorted_crops:
+        crop_info = crop_df[crop_df['label'] == crop].iloc[0]
+        recommendations.append({
+            "crop": crop,
+            "suitability_score": round(score, 1),
+            "avg_conditions": {
+                "nitrogen": round(crop_df[crop_df['label'] == crop]['N'].mean(), 1),
+                "phosphorus": round(crop_df[crop_df['label'] == crop]['P'].mean(), 1),
+                "potassium": round(crop_df[crop_df['label'] == crop]['K'].mean(), 1),
+                "temperature": round(crop_df[crop_df['label'] == crop]['temperature'].mean(), 1),
+                "humidity": round(crop_df[crop_df['label'] == crop]['humidity'].mean(), 1),
+                "ph": round(crop_df[crop_df['label'] == crop]['ph'].mean(), 2),
+                "rainfall": round(crop_df[crop_df['label'] == crop]['rainfall'].mean(), 1)
+            }
+        })
+    
+    return {"recommendations": recommendations}
+
+# Multilingual Chatbot endpoint
+@api_router.post("/chat", response_model=ChatResponse)
+async def chat_with_assistant(chat_request: ChatMessage):
+    """Multilingual AI chatbot for farming assistance"""
+    try:
+        session_id = chat_request.session_id or str(uuid.uuid4())
+        
+        # Build context from crop data
+        crop_context = ""
+        if crop_df is not None:
+            crops_list = crop_df['label'].unique().tolist()
+            crop_context = f"\n\nAvailable crops in database: {', '.join(crops_list[:20])}"
+            crop_context += f"\n\nYou have access to detailed growing conditions (N, P, K, temperature, humidity, pH, rainfall) for {len(crops_list)} different crops."
+        
+        # Language-specific system message
+        language_instruction = ""
+        if chat_request.language and chat_request.language != "en":
+            language_map = {
+                "es": "español (Spanish)",
+                "hi": "हिंदी (Hindi)",
+                "fr": "français (French)",
+                "pt": "português (Portuguese)",
+                "ar": "العربية (Arabic)",
+                "zh": "中文 (Chinese)"
+            }
+            lang_name = language_map.get(chat_request.language, chat_request.language)
+            language_instruction = f"\n\nIMPORTANT: Respond in {lang_name}. Detect and match the user's language."
+        
+        system_message = f"""You are Farm Assists AI, an expert agricultural assistant helping farmers worldwide. You provide practical advice on:
+- Crop selection and recommendations
+- Growing conditions and requirements (NPK nutrients, pH, temperature, humidity, rainfall)
+- Farming best practices
+- Pest and disease management
+- Weather-based farming decisions
+- Soil health and nutrients
+
+{crop_context}
+
+Be helpful, clear, and practical. Provide specific numbers and recommendations when possible.{language_instruction}"""
+        
+        chat = LlmChat(
+            api_key=EMERGENT_LLM_KEY,
+            session_id=session_id,
+            system_message=system_message
+        ).with_model("gemini", "gemini-2.0-flash")
+        
+        user_message = UserMessage(text=chat_request.message)
+        response = await chat.send_message(user_message)
+        
+        # Save chat history to database
+        chat_record = {
+            "session_id": session_id,
+            "user_message": chat_request.message,
+            "ai_response": response,
+            "language": chat_request.language,
+            "timestamp": datetime.now(timezone.utc).isoformat()
+        }
+        await db.chat_history.insert_one(chat_record)
+        
+        return ChatResponse(response=response, session_id=session_id)
+        
+    except Exception as e:
+        logging.error(f"Chat error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Chat error: {str(e)}")
+
+@api_router.get("/chat/history/{session_id}")
+async def get_chat_history(session_id: str):
+    """Get chat history for a session"""
+    try:
+        history = await db.chat_history.find(
+            {"session_id": session_id},
+            {"_id": 0}
+        ).sort("timestamp", 1).to_list(100)
+        
+        return {"session_id": session_id, "messages": history}
+    except Exception as e:
+        logging.error(f"Error fetching chat history: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 # Include the router in the main app
 app.include_router(api_router)
 
