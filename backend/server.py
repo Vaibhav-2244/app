@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, UploadFile, File, HTTPException
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -6,65 +6,310 @@ import os
 import logging
 from pathlib import Path
 from pydantic import BaseModel, Field, ConfigDict
-from typing import List
+from typing import List, Optional
 import uuid
 from datetime import datetime, timezone
-
+import requests
+import base64
+from io import BytesIO
+from PIL import Image
+from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
 # MongoDB connection
-mongo_url = os.environ['MONGO_URL']
+mongo_url = os.environ.get('MONGO_URL', 'mongodb://localhost:27017')
 client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
+db = client[os.environ.get('DB_NAME', 'farm_assist')]
 
-# Create the main app without a prefix
+# API Keys
+WEATHER_API_KEY = os.environ.get('OPENWEATHER_API_KEY', '')
+EMERGENT_LLM_KEY = os.environ.get('EMERGENT_LLM_KEY', '')
+
+# Create the main app
 app = FastAPI()
-
-# Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
 
-
 # Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
+class WeatherData(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    location: str
+    temperature: float
+    feels_like: float
+    humidity: int
+    description: str
+    wind_speed: float
+    icon: str
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+class ForecastDay(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    date: str
+    temp_max: float
+    temp_min: float
+    description: str
+    icon: str
+    humidity: int
 
-# Add your routes to the router instead of directly to app
+class DiseaseIdentification(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    disease_name: str
+    confidence: str
+    crop_type: str
+    symptoms: List[str]
+    treatment: str
+    prevention: str
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class DiseaseHistory(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str
+    disease_name: str
+    crop_type: str
+    timestamp: str
+
+# Weather API endpoints
+@api_router.get("/weather/current")
+async def get_current_weather(location: str = "London"):
+    """Get current weather for a location"""
+    try:
+        if not WEATHER_API_KEY:
+            # Return mock data if no API key
+            return {
+                "location": location,
+                "temperature": 22.5,
+                "feels_like": 21.8,
+                "humidity": 65,
+                "description": "Partly cloudy",
+                "wind_speed": 3.5,
+                "icon": "02d",
+                "note": "Mock data - Add OpenWeatherMap API key for real data"
+            }
+        
+        url = f"https://api.openweathermap.org/data/2.5/weather?q={location}&appid={WEATHER_API_KEY}&units=metric"
+        response = requests.get(url, timeout=10)
+        
+        if response.status_code != 200:
+            raise HTTPException(status_code=400, detail="Location not found")
+        
+        data = response.json()
+        
+        return {
+            "location": data["name"],
+            "temperature": data["main"]["temp"],
+            "feels_like": data["main"]["feels_like"],
+            "humidity": data["main"]["humidity"],
+            "description": data["weather"][0]["description"].capitalize(),
+            "wind_speed": data["wind"]["speed"],
+            "icon": data["weather"][0]["icon"]
+        }
+    except Exception as e:
+        logging.error(f"Weather API error: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@api_router.get("/weather/forecast")
+async def get_weather_forecast(location: str = "London"):
+    """Get 5-day weather forecast"""
+    try:
+        if not WEATHER_API_KEY:
+            # Return mock data if no API key
+            return {
+                "location": location,
+                "forecast": [
+                    {"date": "Today", "temp_max": 25, "temp_min": 18, "description": "Sunny", "icon": "01d", "humidity": 60},
+                    {"date": "Tomorrow", "temp_max": 23, "temp_min": 17, "description": "Partly cloudy", "icon": "02d", "humidity": 65},
+                    {"date": "Day 3", "temp_max": 21, "temp_min": 16, "description": "Cloudy", "icon": "03d", "humidity": 70},
+                    {"date": "Day 4", "temp_max": 24, "temp_min": 18, "description": "Clear sky", "icon": "01d", "humidity": 58},
+                    {"date": "Day 5", "temp_max": 26, "temp_min": 19, "description": "Sunny", "icon": "01d", "humidity": 55}
+                ],
+                "note": "Mock data - Add OpenWeatherMap API key for real data"
+            }
+        
+        url = f"https://api.openweathermap.org/data/2.5/forecast?q={location}&appid={WEATHER_API_KEY}&units=metric"
+        response = requests.get(url, timeout=10)
+        
+        if response.status_code != 200:
+            raise HTTPException(status_code=400, detail="Location not found")
+        
+        data = response.json()
+        
+        # Process forecast data (every 3 hours, get daily summary)
+        daily_forecast = []
+        current_date = None
+        day_data = {}
+        
+        for item in data["list"][:40]:  # 5 days * 8 readings per day
+            date = item["dt_txt"].split(" ")[0]
+            
+            if current_date != date:
+                if day_data:
+                    daily_forecast.append(day_data)
+                
+                current_date = date
+                day_data = {
+                    "date": date,
+                    "temp_max": item["main"]["temp_max"],
+                    "temp_min": item["main"]["temp_min"],
+                    "description": item["weather"][0]["description"].capitalize(),
+                    "icon": item["weather"][0]["icon"],
+                    "humidity": item["main"]["humidity"]
+                }
+            else:
+                day_data["temp_max"] = max(day_data["temp_max"], item["main"]["temp_max"])
+                day_data["temp_min"] = min(day_data["temp_min"], item["main"]["temp_min"])
+        
+        if day_data and len(daily_forecast) < 5:
+            daily_forecast.append(day_data)
+        
+        return {
+            "location": data["city"]["name"],
+            "forecast": daily_forecast[:5]
+        }
+    except Exception as e:
+        logging.error(f"Forecast API error: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+# Crop Disease Identification endpoints
+@api_router.post("/disease/identify")
+async def identify_disease(file: UploadFile = File(...)):
+    """Identify crop disease from uploaded image using AI"""
+    try:
+        # Read and validate image
+        contents = await file.read()
+        image = Image.open(BytesIO(contents))
+        
+        # Convert to RGB if needed
+        if image.mode != 'RGB':
+            image = image.convert('RGB')
+        
+        # Resize if too large
+        max_size = (1024, 1024)
+        image.thumbnail(max_size, Image.Resampling.LANCZOS)
+        
+        # Convert to base64
+        buffered = BytesIO()
+        image.save(buffered, format="JPEG")
+        img_base64 = base64.b64encode(buffered.getvalue()).decode('utf-8')
+        
+        # Use Gemini for analysis
+        chat = LlmChat(
+            api_key=EMERGENT_LLM_KEY,
+            session_id=str(uuid.uuid4()),
+            system_message="You are an expert agricultural AI assistant specializing in crop disease identification. Analyze images and provide detailed diagnosis."
+        ).with_model("gemini", "gemini-2.0-flash")
+        
+        image_content = ImageContent(image_base64=img_base64)
+        
+        user_message = UserMessage(
+            text="""Analyze this crop image and identify any diseases. Provide your response in the following format:
+            
+Disease Name: [name of the disease or 'Healthy' if no disease detected]
+Crop Type: [type of crop]
+Confidence: [High/Medium/Low]
+Symptoms: [list 3-5 visible symptoms]
+Treatment: [detailed treatment recommendations]
+Prevention: [preventive measures for future]
+
+Be specific and practical in your recommendations.""",
+            file_contents=[image_content]
+        )
+        
+        response = await chat.send_message(user_message)
+        
+        # Parse AI response
+        lines = response.strip().split('\n')
+        result = {
+            'disease_name': 'Unknown',
+            'crop_type': 'Unknown',
+            'confidence': 'Medium',
+            'symptoms': [],
+            'treatment': '',
+            'prevention': ''
+        }
+        
+        current_section = None
+        for line in lines:
+            line = line.strip()
+            if line.startswith('Disease Name:'):
+                result['disease_name'] = line.replace('Disease Name:', '').strip()
+            elif line.startswith('Crop Type:'):
+                result['crop_type'] = line.replace('Crop Type:', '').strip()
+            elif line.startswith('Confidence:'):
+                result['confidence'] = line.replace('Confidence:', '').strip()
+            elif line.startswith('Symptoms:'):
+                current_section = 'symptoms'
+                symptom = line.replace('Symptoms:', '').strip()
+                if symptom:
+                    result['symptoms'].append(symptom)
+            elif line.startswith('Treatment:'):
+                current_section = 'treatment'
+                result['treatment'] = line.replace('Treatment:', '').strip()
+            elif line.startswith('Prevention:'):
+                current_section = 'prevention'
+                result['prevention'] = line.replace('Prevention:', '').strip()
+            elif line and current_section == 'symptoms' and line.startswith('-'):
+                result['symptoms'].append(line.replace('-', '').strip())
+            elif line and current_section == 'treatment':
+                result['treatment'] += ' ' + line
+            elif line and current_section == 'prevention':
+                result['prevention'] += ' ' + line
+        
+        # Create disease record
+        disease_record = DiseaseIdentification(
+            disease_name=result['disease_name'],
+            confidence=result['confidence'],
+            crop_type=result['crop_type'],
+            symptoms=result['symptoms'][:5] if result['symptoms'] else ['Analysis completed'],
+            treatment=result['treatment'].strip(),
+            prevention=result['prevention'].strip()
+        )
+        
+        # Save to database
+        record_dict = disease_record.model_dump()
+        record_dict['timestamp'] = record_dict['timestamp'].isoformat()
+        await db.disease_identifications.insert_one(record_dict)
+        
+        return disease_record
+        
+    except Exception as e:
+        logging.error(f"Disease identification error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error processing image: {str(e)}")
+
+@api_router.get("/disease/history", response_model=List[DiseaseHistory])
+async def get_disease_history():
+    """Get history of disease identifications"""
+    try:
+        records = await db.disease_identifications.find(
+            {}, 
+            {"_id": 0, "id": 1, "disease_name": 1, "crop_type": 1, "timestamp": 1}
+        ).sort("timestamp", -1).limit(20).to_list(20)
+        
+        return records
+    except Exception as e:
+        logging.error(f"Error fetching history: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@api_router.get("/disease/detail/{disease_id}")
+async def get_disease_detail(disease_id: str):
+    """Get detailed information about a specific disease identification"""
+    try:
+        record = await db.disease_identifications.find_one({"id": disease_id}, {"_id": 0})
+        
+        if not record:
+            raise HTTPException(status_code=404, detail="Record not found")
+        
+        return record
+    except HTTPException:
+        raise
+    except Exception as e:
+        logging.error(f"Error fetching disease detail: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
-
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
-
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
+    return {"message": "Farm Assists API - Supporting farmers with AI-powered solutions"}
 
 # Include the router in the main app
 app.include_router(api_router)

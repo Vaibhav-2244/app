@@ -1,39 +1,45 @@
-import { useEffect } from "react";
+import { useState } from "react";
 import "@/App.css";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
-import axios from "axios";
+import { BrowserRouter, Routes, Route, Link, useLocation } from "react-router-dom";
+import HomePage from "@/pages/HomePage";
+import DiseaseScannerPage from "@/pages/DiseaseScannerPage";
+import HistoryPage from "@/pages/HistoryPage";
+import { Cloud, Scan, History } from "lucide-react";
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
-const API = `${BACKEND_URL}/api`;
-
-const Home = () => {
-  const helloWorldApi = async () => {
-    try {
-      const response = await axios.get(`${API}/`);
-      console.log(response.data.message);
-    } catch (e) {
-      console.error(e, `errored out requesting / api`);
-    }
-  };
-
-  useEffect(() => {
-    helloWorldApi();
-  }, []);
-
+const Navigation = () => {
+  const location = useLocation();
+  
+  const navItems = [
+    { path: "/", label: "Weather", icon: Cloud },
+    { path: "/disease-scanner", label: "Disease Scanner", icon: Scan },
+    { path: "/history", label: "History", icon: History }
+  ];
+  
   return (
-    <div>
-      <header className="App-header">
-        <a
-          className="App-link"
-          href="https://emergent.sh"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <img src="https://avatars.githubusercontent.com/in/1201222?s=120&u=2686cf91179bbafbc7a71bfbc43004cf9ae1acea&v=4" />
-        </a>
-        <p className="mt-5">Building something incredible ~!</p>
-      </header>
-    </div>
+    <nav className="nav-bar" data-testid="main-navigation">
+      <div className="nav-content">
+        <div className="nav-brand" data-testid="app-logo">
+          <div className="logo-icon">🌾</div>
+          <span className="logo-text">Farm Assists</span>
+        </div>
+        <div className="nav-links">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            return (
+              <Link
+                key={item.path}
+                to={item.path}
+                className={`nav-link ${location.pathname === item.path ? 'active' : ''}`}
+                data-testid={`nav-${item.label.toLowerCase().replace(' ', '-')}`}
+              >
+                <Icon size={18} />
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
+        </div>
+      </div>
+    </nav>
   );
 };
 
@@ -41,11 +47,14 @@ function App() {
   return (
     <div className="App">
       <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<Home />}>
-            <Route index element={<Home />} />
-          </Route>
-        </Routes>
+        <Navigation />
+        <div className="main-content">
+          <Routes>
+            <Route path="/" element={<HomePage />} />
+            <Route path="/disease-scanner" element={<DiseaseScannerPage />} />
+            <Route path="/history" element={<HistoryPage />} />
+          </Routes>
+        </div>
       </BrowserRouter>
     </div>
   );
