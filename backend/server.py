@@ -81,6 +81,35 @@ class DiseaseHistory(BaseModel):
     crop_type: str
     timestamp: str
 
+class CropInfo(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    crop: str
+    nitrogen: float
+    phosphorus: float
+    potassium: float
+    temperature: float
+    humidity: float
+    ph: float
+    rainfall: float
+
+class CropRecommendRequest(BaseModel):
+    nitrogen: Optional[float] = None
+    phosphorus: Optional[float] = None
+    potassium: Optional[float] = None
+    temperature: Optional[float] = None
+    humidity: Optional[float] = None
+    ph: Optional[float] = None
+    rainfall: Optional[float] = None
+
+class ChatMessage(BaseModel):
+    message: str
+    language: Optional[str] = "en"
+    session_id: Optional[str] = None
+
+class ChatResponse(BaseModel):
+    response: str
+    session_id: str
+
 # Weather API endpoints
 @api_router.get("/weather/current")
 async def get_current_weather(location: str = "London"):
