@@ -29,6 +29,15 @@ db = client[os.environ.get('DB_NAME', 'farm_assist')]
 WEATHER_API_KEY = os.environ.get('OPENWEATHER_API_KEY', '')
 EMERGENT_LLM_KEY = os.environ.get('EMERGENT_LLM_KEY', '')
 
+# Load Crop Data
+CROP_DATA_PATH = ROOT_DIR / 'Crop_recommendation.csv'
+crop_df = None
+if CROP_DATA_PATH.exists():
+    crop_df = pd.read_csv(CROP_DATA_PATH)
+    logging.info(f"Loaded {len(crop_df)} crop records from CSV")
+else:
+    logging.warning("Crop recommendation CSV not found")
+
 # Create the main app
 app = FastAPI()
 api_router = APIRouter(prefix="/api")
